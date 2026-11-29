@@ -142,6 +142,10 @@ Models entries. Neither replaces the other.
 Use your own Kind cluster name, Quay namespace, and AI Grid catalog repository.
 The following values are examples:
 
+For a private catalog, the token must have read access to the repository and
+write permission on the repository so OSAC can commit changes to the configured
+branch.
+
 ```bash
 export KIND_CLUSTER_NAME=osac-dev
 export NS=osac
@@ -262,8 +266,11 @@ CLI workflow without installing that optional stack.
 make -C osac-installer install-devstack \
   PLATFORM=kind PROFILE=dev-full NS="$NS" \
   KIND_CLUSTER_NAME="$KIND_CLUSTER_NAME" \
-  DEVSTACK_HELM_ARGS='--set virt.enabled=false --set ui.enabled=false'
+  DEVSTACK_HELM_ARGS='--set virt.enabled=false'
 ```
+
+The OSAC UI is enabled at `http://ui.osac.localhost:8080`. Log in with
+username `admin` and password `foobar`.
 
 ## 7. Log in to the local OSAC API
 
@@ -342,6 +349,40 @@ osac create hub \
 osac hub list
 ```
 
+### Refresh the Hub kubeconfig when its token expires
+
+The Hub record stores a copy of the kubeconfig from when the Hub was created.
+When its token expires, obtain a fresh login token from the Hub OpenShift
+console and update the local kubeconfig:
+
+```bash
+read -r -s -p "Refreshed Hub OpenShift token: " AI_GRID_HUB_TOKEN
+printf '\n'
+oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" login \
+  --token="$AI_GRID_HUB_TOKEN" \
+  --server="$AI_GRID_HUB_API_SERVER"
+unset AI_GRID_HUB_TOKEN
+
+oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" whoami
+oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" get managedclusters
+```
+
+Proceed when both checks succeed. Encode the refreshed kubeconfig as one line:
+
+```bash
+base64 < "$AI_GRID_HUB_KUBECONFIG" | tr -d '\n'
+```
+
+Copy the output, then edit the Hub record and replace `spec.kubeconfig` with
+that encoded value:
+
+```bash
+EDITOR=emacs osac edit hub "$AI_GRID_HUB_NAME"
+```
+
+Save and close the editor to submit the update. Treat the encoded kubeconfig as
+credential data; do not save it in shell history or commit it.
+
 For each workload cluster, check the existing AI Grid labels on its ACM
 `ManagedCluster` before changing them:
 
@@ -416,6 +457,71 @@ The API writes model changes to the configured catalog branch. For deployment
 tests, configure Argo CD to watch that same repository and branch. Deleting a
 placed model removes its desired deployment from the catalog; Argo CD then
 reconciles the removal on the workload cluster.
+
+
+## 10. Create and delete a subscription through the CLI
+
+A subscription must reference an existing catalog model. Create a temporary
+unplaced model for this smoke test:
+
+```bash
+cat <<'JSON' | osac model create -f -
+{
+  "id": "local-subscription-model",
+  "metadata": {
+    "name": "local-subscription-model"
+  },
+  "spec": {
+    "source_uri": "hf://HuggingFaceTB/SmolLM2-135M-Instruct",
+    "serving_profile": "default",
+    "replicas": 1,
+    "placement": {
+      "clusters": []
+    }
+  }
+}
+JSON
+```
+
+Create a subscription that grants `tenant1_user` access to that model:
+
+```bash
+cat <<'JSON' | osac subscription create -f -
+{
+  "id": "local-subscription-smoke-test",
+  "metadata": {
+    "name": "local-subscription-smoke-test"
+  },
+  "spec": {
+    "owner": {
+      "users": ["tenant1_user"]
+    },
+    "model_refs": [
+      {
+        "name": "local-subscription-model",
+        "unlimited": true
+      }
+    ],
+    "priority": 1,
+    "organization": {
+      "id": "tenant1"
+    }
+  }
+}
+JSON
+```
+
+Verify the subscription, then delete it and the temporary model:
+
+```bash
+osac subscription get local-subscription-smoke-test
+osac subscription list
+osac subscription delete local-subscription-smoke-test
+osac model delete local-subscription-model
+```
+
+Subscription deletion removes desired access from the catalog; MaaS access
+revocation is asynchronous and can take up to five minutes.
 
 ## Extending this guide
 
