@@ -173,7 +173,7 @@ catalog repository is public, the token Secret steps below can be skipped.
 
 ## 3. Build and push the Fulfillment image
 
-The Models API and the `osac model` commands are in Fulfillment. Build and push
+The Models API and its CLI commands are in Fulfillment. Build and push
 that image when you need the code from these PRs in the cluster. This builds
 one image; it does not build the other OSAC images.
 
@@ -411,8 +411,8 @@ osac workload-cluster create \
   --supported-workloads maas
 
 osac workload-cluster list
-osac model placement-clusters
-osac model list
+osac get model-placement-clusters
+osac get models
 ```
 
 Repeat the registration commands for each workload cluster. A cluster appears
@@ -426,7 +426,7 @@ This smoke test creates an unplaced catalog entry. It verifies CLI and Git
 catalog writes without asking Argo CD to deploy a model:
 
 ```bash
-cat <<'JSON' | osac model create -f -
+cat <<'JSON' | osac create model -f -
 {
   "id": "local-model-smoke-test",
   "metadata": {
@@ -447,10 +447,10 @@ JSON
 Verify the model, then delete the smoke-test entry:
 
 ```bash
-osac model get local-model-smoke-test
-osac model list
-osac model delete local-model-smoke-test
-osac model list
+osac get model local-model-smoke-test
+osac get models
+osac delete model local-model-smoke-test
+osac get models
 ```
 
 The API writes model changes to the configured catalog branch. For deployment
@@ -465,7 +465,7 @@ A subscription must reference an existing catalog model. Create a temporary
 unplaced model for this smoke test:
 
 ```bash
-cat <<'JSON' | osac model create -f -
+cat <<'JSON' | osac create model -f -
 {
   "id": "local-subscription-model",
   "metadata": {
@@ -486,7 +486,7 @@ JSON
 Create a subscription that grants `tenant1_user` access to that model:
 
 ```bash
-cat <<'JSON' | osac subscription create -f -
+cat <<'JSON' | osac create subscription -f -
 {
   "id": "local-subscription-smoke-test",
   "metadata": {
@@ -514,10 +514,10 @@ JSON
 Verify the subscription, then delete it and the temporary model:
 
 ```bash
-osac subscription get local-subscription-smoke-test
-osac subscription list
-osac subscription delete local-subscription-smoke-test
-osac model delete local-subscription-model
+osac get subscription local-subscription-smoke-test
+osac get subscriptions
+osac delete subscription local-subscription-smoke-test
+osac delete model local-subscription-model
 ```
 
 Subscription deletion removes desired access from the catalog; MaaS access
