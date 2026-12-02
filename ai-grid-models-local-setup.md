@@ -253,6 +253,7 @@ IMAGE="${IMAGE_REPOSITORY}:${IMAGE_TAG}"
 Build the CLI from the same checkout and put it on your `PATH`:
 
 ```bash
+rm -rf bin
 mkdir -p bin
 (cd fulfillment-service && go build -o ../bin/osac ./cmd/osac)
 export PATH="$PWD/bin:$PATH"
