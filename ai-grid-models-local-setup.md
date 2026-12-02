@@ -341,6 +341,11 @@ kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout status \
   deployment/fulfillment-grpc-server --timeout=180s
 ```
 
+The `rollout status` command above is the readiness check. Wait for it to report
+`deployment "fulfillment-grpc-server" successfully rolled out`. It exits with an
+error if the Deployment does not become ready within 180 seconds; inspect its
+pods and logs before continuing.
+
 Wait for the Fulfillment gRPC server to become ready before restarting
 `osac-operator`. If the operator remains unavailable after the gRPC server is
 ready, restart and wait for it:
