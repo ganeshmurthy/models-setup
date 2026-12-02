@@ -1,13 +1,19 @@
 # Local OSAC setup for AI Grid model management
 
-This guide builds a local OSAC instance with the AI Grid model management
-changes, registers an ACM hub and its workload clusters, and exercises model
-create, list, get, and delete through the `osac` CLI.
+This guide builds a local OSAC instance with the PostgreSQL-backed AI Grid
+Models and Subscriptions changes, registers an ACM hub and its workload
+clusters, and exercises create, list, get, and delete through the `osac` CLI.
 
 The commands use a local Kind `dev-full` cluster. Replace the example names,
 repository URL, branch, and Quay namespace with values for your environment.
 The Git repository configured for OSAC writes must be the same repository and
 branch watched by Argo CD. OSAC needs read and write access to that branch.
+
+PostgreSQL is the source of truth for Models and Subscriptions. Fulfillment
+reconcilers project their desired state to Git and save observed status back to
+PostgreSQL. Git-only additions are not imported into the API database; existing
+catalog entries need a one-time import before OSAC can manage them through the
+API. No automatic Git-to-PostgreSQL import is included in this workflow.
 
 ## Prerequisites
 
@@ -91,7 +97,9 @@ git merge --no-edit models-api-pr
 ```
 
 PR #2543 adds model management. If it has already been merged into `main`, skip
-this merge.
+this merge. The workflow below also requires the follow-up PostgreSQL-backed
+Models and Subscriptions implementation. If that implementation is in a
+separate PR, merge it into this local integration branch before building.
 
 ### Resolve overlapping MaaS registrations if they conflict
 
@@ -153,7 +161,7 @@ export KUBECONFIG="$HOME/.kube/${KIND_CLUSTER_NAME}-kind-root.kubeconfig"
 export CONTAINER_TOOL=podman
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
-export QUAY_NAMESPACE=quay.io/your-quay-username
+export QUAY_NAMESPACE=quay.io/ganeshmurthy
 export IMAGE_TAG=latest
 export AI_GRID_GIT_URL=https://github.com/cfchase/ai-grid-catalog-aio-test.git
 export AI_GRID_GIT_BRANCH=main
@@ -168,8 +176,9 @@ unset AI_GRID_GIT_TOKEN
 
 **Catalog repository:** This example uses Chris’s repo. You can substitute your own AI Grid catalog repo URL when using a different repository.
 
-For your Quay account, set `QUAY_NAMESPACE=quay.io/ganeshmurthy`. If the
-catalog repository is public, the token Secret steps below can be skipped.
+The image built below is `quay.io/ganeshmurthy/fulfillment-service:${IMAGE_TAG}`.
+If the catalog repository is public, the token Secret steps below can be
+skipped.
 
 ## 3. Build and push the Fulfillment image
 
@@ -417,13 +426,16 @@ osac get models
 
 Repeat the registration commands for each workload cluster. A cluster appears
 in `placement-clusters` when it is available and its ACM labels match the AI
-Grid inference placement rules. An empty model list is valid if the catalog
-has no models.
+Grid inference placement rules. On a fresh installation, `osac get models` is
+empty until Models are created through the API or imported into PostgreSQL;
+models already present only in Git are not listed.
 
 ## 9. Create and delete a model through the CLI
 
-This smoke test creates an unplaced catalog entry. It verifies CLI and Git
-catalog writes without asking Argo CD to deploy a model:
+This smoke test creates an unplaced Model. The API saves it to PostgreSQL,
+then the Fulfillment reconciler projects it to the configured Git branch. The
+CLI create may return before that Git commit appears. This does not ask Argo CD
+to deploy a model:
 
 ```bash
 cat <<'JSON' | osac create model -f -
@@ -444,25 +456,36 @@ cat <<'JSON' | osac create model -f -
 JSON
 ```
 
-Verify the model, then delete the smoke-test entry:
+Verify the database-backed Model record:
 
 ```bash
 osac get model local-model-smoke-test
 osac get models
+```
+
+Wait for the Fulfillment reconciler to commit the Model projection under
+`catalog/models/local-model-smoke-test/` on the configured branch. A Git-only
+Model added manually will not appear in `osac get models`.
+
+Delete the smoke-test record. Repeat `osac get models` until it no longer
+appears; the controller removes its Git projection before completing deletion:
+
+```bash
 osac delete model local-model-smoke-test
 osac get models
 ```
 
-The API writes model changes to the configured catalog branch. For deployment
-tests, configure Argo CD to watch that same repository and branch. Deleting a
-placed model removes its desired deployment from the catalog; Argo CD then
-reconciles the removal on the workload cluster.
+For deployment tests, configure Argo CD to watch the same repository and
+branch. After the Git projection changes, Argo CD asynchronously reconciles the
+model on the workload cluster.
 
 
 ## 10. Create and delete a subscription through the CLI
 
-A subscription must reference an existing catalog model. Create a temporary
-unplaced model for this smoke test:
+A Subscription must reference a Model that already exists in PostgreSQL. Create
+a temporary unplaced Model for this smoke test. Its Git projection may still be
+pending when the Subscription is created; the Subscription reconciler retries
+until its referenced Model is present in Git:
 
 ```bash
 cat <<'JSON' | osac create model -f -
@@ -511,17 +534,31 @@ cat <<'JSON' | osac create subscription -f -
 JSON
 ```
 
-Verify the subscription, then delete it and the temporary model:
+Verify the database-backed Subscription record:
 
 ```bash
 osac get subscription local-subscription-smoke-test
 osac get subscriptions
+```
+
+Wait for the reconciler to commit the Subscription projection at
+`catalog/subscriptions/local-subscription-smoke-test.yaml` on the configured
+branch. Delete the Subscription, then repeat `osac get subscriptions` until it
+no longer appears. Its finalizer keeps the database record until the Git
+manifest has been removed. Then delete the temporary Model:
+
+```bash
 osac delete subscription local-subscription-smoke-test
+osac get subscriptions
+```
+
+```bash
 osac delete model local-subscription-model
 ```
 
-Subscription deletion removes desired access from the catalog; MaaS access
-revocation is asynchronous and can take up to five minutes.
+Subscription deletion removes desired access from Git asynchronously. Argo CD
+and MaaS apply the removal afterward; API access revocation can take up to five
+minutes.
 
 ## Extending this guide
 
