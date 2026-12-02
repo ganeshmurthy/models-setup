@@ -49,51 +49,53 @@ git switch -c local-ai-grid-models
 Apply Yuval's implementation PR first:
 
 ```bash
-git fetch origin pull/2274/head:yuval-pr-2274
-git merge --no-edit yuval-pr-2274
+git fetch origin pull/2274/head
+git merge --no-edit FETCH_HEAD
 ```
 
 PR #2274 adds hub and workload-cluster registration. If it has already been
 merged into `main`, skip this merge and the conflict-resolution section below.
 These commands only change the local integration branch.
 
-### Resolve the current migration-number conflict if it occurs
+### Resolve migration-number conflicts
 
-Current `main` has migration 152 for named-role permissions, while PR #2274
-also adds a migration numbered 152 for workload-cluster tables. If Git reports
-this collision while merging PR #2274, keep the `main` migration and rename
-Yuval's migration and its test to 153 on the local integration branch:
+When merging PR #2274, its migration 152 collides with migrations already on
+`main`. In this integration branch, `main` uses migrations through 164, so
+renumber the WorkloadCluster migration and its test to 165:
 
 ```bash
 git mv fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables.up.sql \
-  fulfillment-service/internal/database/migrations/153_create_workload_clusters_tables.up.sql
+  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables.up.sql
 git mv fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables_test.go \
-  fulfillment-service/internal/database/migrations/153_create_workload_clusters_tables_test.go
-
+  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables_test.go
 (cd fulfillment-service && uv run dev.py update hashes)
 
+git add -A -- \
+  fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables.up.sql \
+  fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables_test.go \
+  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables.up.sql \
+  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables_test.go
 git add fulfillment-service/internal/database/migrations.sha256
 git status --short
 ```
 
-Confirm `migrations.sha256` no longer has an unresolved conflict, then finish
-the merge:
+The WorkloadCluster migration test must be named with migration 165 and apply
+version 165 (`tool.Migrate(ctx, 165)`). If `main` has advanced beyond migration
+164, check the migration list and use the next unused number, updating the test
+filename and target version to match. The checksum is generated from the
+complete migration filename list; do not choose either side of its conflict.
+After resolving the migration conflict, finish the merge:
 
 ```bash
 git commit --no-edit
 ```
 
-The checksum is generated from the complete list of migration filenames, so do
-not choose either side of its conflict. If a newer `main` already uses 153,
-renumber the incoming migration to the next unused number and regenerate the
-checksum the same way.
-
 After Yuval's PR is merged and any migration conflict is resolved, apply the
 Models API PR:
 
 ```bash
-git fetch origin pull/2543/head:models-api-pr
-git merge --no-edit models-api-pr
+git fetch origin pull/2543/head
+git merge --no-edit FETCH_HEAD
 ```
 
 PR #2543 adds model management. If it has already been merged into `main`, skip
@@ -101,15 +103,37 @@ this merge. The workflow below also requires the follow-up PostgreSQL-backed
 Models and Subscriptions implementation. If that implementation is in a
 separate PR, merge it into this local integration branch before building.
 
+### Resolve Models and Subscriptions migration-number conflicts
+
+The Models and Subscriptions migrations may arrive as 165 and 166, colliding
+with the WorkloadCluster migration already numbered 165. After merging the
+PostgreSQL-backed implementation, use 166 for Models and 167 for Subscriptions
+in this integration branch, then regenerate the checksum:
+
+```bash
+git mv fulfillment-service/internal/database/migrations/165_create_models_tables.up.sql \
+  fulfillment-service/internal/database/migrations/166_create_models_tables.up.sql
+git mv fulfillment-service/internal/database/migrations/166_create_subscriptions_tables.up.sql \
+  fulfillment-service/internal/database/migrations/167_create_subscriptions_tables.up.sql
+
+(cd fulfillment-service && uv run dev.py update hashes)
+
+git add -A -- \
+  fulfillment-service/internal/database/migrations/165_create_models_tables.up.sql \
+  fulfillment-service/internal/database/migrations/166_create_models_tables.up.sql \
+  fulfillment-service/internal/database/migrations/166_create_subscriptions_tables.up.sql \
+  fulfillment-service/internal/database/migrations/167_create_subscriptions_tables.up.sql
+git add fulfillment-service/internal/database/migrations.sha256
+```
+
 ### Resolve overlapping MaaS registrations if they conflict
 
-Yuval's PR registers the WorkloadClusters API, and the Models API PR registers
-Models. Both add entries to the MaaS service list and REST gateway handler
-lists. If Git reports conflicts in these files, keep both sets of entries and
-remove the conflict markers.
+The WorkloadClusters, Models, and Subscriptions changes all add MaaS services.
+If Git reports conflicts, keep all three services in the disabled-service map
+and register all three in both the public and private REST gateway lists.
 
 In `fulfillment-service/internal/cmd/service/start/grpcserver/unknown_service_handler.go`,
-the `MaaS` list must contain all four prefixes:
+the `MaaS` list must contain all six prefixes:
 
 ```go
 "MaaS": {
@@ -117,33 +141,65 @@ the `MaaS` list must contain all four prefixes:
     "/osac.private.v1.WorkloadClusters/",
     "/osac.public.v1.Models/",
     "/osac.private.v1.Models/",
+    "/osac.public.v1.Subscriptions/",
+    "/osac.private.v1.Subscriptions/",
 },
 ```
 
 In `fulfillment-service/internal/cmd/service/start/restgateway/start_rest_gateway_cmd.go`,
-keep both handlers in the public and private API sections:
+keep all three handlers in the public and private API sections:
 
 ```go
 publicv1.RegisterWorkloadClustersHandler,
 publicv1.RegisterModelsHandler,
+publicv1.RegisterSubscriptionsHandler,
 ```
 
 ```go
 privatev1.RegisterWorkloadClustersHandler,
 privatev1.RegisterModelsHandler,
+privatev1.RegisterSubscriptionsHandler,
 ```
+
+The controller startup code also needs both the WorkloadCluster controller
+dependencies (`internal/services`) and the Models/Subscriptions dependencies
+(`internal/servers`). Keep both imports and all three reconciler setups.
+
+The `Event` payload field numbers overlap across these changes. Preserve the
+current assignments: quota payloads use 41–44, WorkloadCluster uses 45, event
+`reason` and `severity` use 46 and 47, and private Model and Subscription
+payloads use 48 and 49. Regenerate public protos and Go bindings from
+`proto/private/` by running `make generate` from `proto/`; do not edit
+generated files by hand.
+
+Keep exactly one `default is_cloud_provider_admin = false` rule in
+`fulfillment-service/internal/auth/policies/authz.rego`. Both changes use this
+policy helper; duplicate defaults prevent Fulfillment's gRPC server from
+starting. Add `Model`, `Subscription`, and `WorkloadCluster` to
+`kindsThatUseNothing` in `proto/quota/quota.go`: these resources have no quota
+annotations, and the quota registry requires every resource kind to be priced
+or explicitly listed as using no quota.
 
 Stage the resolved files and finish the merge:
 
 ```bash
-git add fulfillment-service/internal/cmd/service/start/grpcserver/unknown_service_handler.go \
-  fulfillment-service/internal/cmd/service/start/restgateway/start_rest_gateway_cmd.go
+git add -- \
+  fulfillment-service/internal/cmd/service/start/controller/start_controller_cmd.go \
+  fulfillment-service/internal/cmd/service/start/grpcserver/unknown_service_handler.go \
+  fulfillment-service/internal/cmd/service/start/restgateway/start_rest_gateway_cmd.go \
+  fulfillment-service/internal/auth/policies/authz.rego \
+  proto/quota/quota.go \
+  proto/private/osac/private/v1/event_type.proto \
+  proto/public/osac/public/v1/event_type.proto \
+  proto/gen/osac/private/v1/event_type.pb.go \
+  proto/gen/osac/private/v1/event_type_protoopaque.pb.go \
+  proto/gen/osac/public/v1/event_type.pb.go \
+  proto/gen/osac/public/v1/event_type_protoopaque.pb.go
 git status --short
 git commit --no-edit
 ```
 
-The `HEAD` conflict side contains Yuval's entries; `models-api-pr` contains the
-Models entries. Neither replaces the other.
+Keep the changes from all three APIs; none replaces another.
 
 ## 2. Set local values
 
@@ -264,6 +320,57 @@ make -C osac-installer install-osac \
 
 For a public catalog, omit the token Secret creation and remove the two
 `service.aiGrid.git.token` settings from `EXTRA_HELM_ARGS`.
+
+### Re-pull a rebuilt mutable image tag
+
+When you push a new image to the same tag, such as `latest`, the rendered
+Deployment image string does not change, so Helm may leave existing pods
+running the old image. After pushing and running `install-osac`, restart the
+Fulfillment deployments to pull the updated image:
+
+```bash
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout restart \
+  deployment/fulfillment-console-proxy \
+  deployment/fulfillment-controller \
+  deployment/fulfillment-event-publisher \
+  deployment/fulfillment-grpc-server \
+  deployment/fulfillment-rest-gateway
+
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout status \
+  deployment/fulfillment-grpc-server --timeout=180s
+```
+
+Wait for the Fulfillment gRPC server to become ready before restarting
+`osac-operator`. If the operator remains unavailable after the gRPC server is
+ready, restart and wait for it:
+
+```bash
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout restart deployment/osac-operator
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout status \
+  deployment/osac-operator --timeout=180s
+```
+
+### Troubleshoot an operator progress-deadline failure
+
+If `install-osac` reports that `Deployment/osac-operator` missed its progress
+deadline, inspect Fulfillment first. The operator calls the Fulfillment gRPC
+API during startup:
+
+```bash
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" get deployments
+kubectl --kubeconfig="$KUBECONFIG" -n "$NS" logs \
+  deployment/fulfillment-grpc-server --tail=100
+```
+
+An error about multiple default rules for `is_cloud_provider_admin` means the
+merged `authz.rego` contains the same default twice; keep one declaration. An
+error that a Model, Subscription, or WorkloadCluster has no quota annotations
+means that resource is missing from `kindsThatUseNothing` in
+`proto/quota/quota.go`. Fix the source, rebuild and push the Fulfillment image,
+then follow the mutable-tag rollout steps above. These are application startup
+errors; they do not require deleting the Kind cluster or resetting PostgreSQL.
+After rebuilding and pushing, rerun the `install-osac` command from Step 5
+before restarting the workloads.
 
 ## 6. Finish the local dev-full setup
 
