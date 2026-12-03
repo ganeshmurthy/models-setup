@@ -44,6 +44,9 @@ git clone https://github.com/osac-project/osac.git
 cd osac
 git switch main
 git pull --ff-only origin main
+if git show-ref --quiet --verify refs/heads/local-ai-grid-models; then
+  git branch -D local-ai-grid-models
+fi
 git switch -c local-ai-grid-models
 ```
 
