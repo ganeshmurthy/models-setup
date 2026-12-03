@@ -23,8 +23,8 @@ API. No automatic Git-to-PostgreSQL import is included in this workflow.
   `KIND_EXPERIMENTAL_PROVIDER` for your installed container runtime.
 - A Git catalog repository and a token with read and write access if it is
   private.
-- A Quay namespace where you can push the Fulfillment image. The container
-  tool must already have registry push credentials configured.
+- A Quay namespace where you can push the Fulfillment and operator images.
+  The container tool must already have registry push credentials configured.
 - Access to an existing OSAC Hub and an ACM hub kubeconfig. The OSAC Hub
   operator must be able to reach the ACM hub API, and the OSAC login must be
   authorized to create kubeconfig Secrets and WorkloadCluster registrations.
@@ -107,22 +107,27 @@ unset AI_GRID_GIT_TOKEN
 
 **Catalog repository:** This example uses Chris’s repo. You can substitute your own AI Grid catalog repo URL when using a different repository.
 
-The image built below is `quay.io/ganeshmurthy/fulfillment-service:${IMAGE_TAG}`.
+The images built below are `quay.io/ganeshmurthy/fulfillment-service:${IMAGE_TAG}` and
+`quay.io/ganeshmurthy/osac-operator:${IMAGE_TAG}`.
 If the catalog repository is public, the token Secret steps below can be
 skipped.
 
-## 3. Build and push the Fulfillment image
+## 3. Build and push the Fulfillment and operator images
 
-The Models API and its CLI commands are in Fulfillment. Build and push
-that image when you need the code from these PRs in the cluster. This builds
-one image; it does not build the other OSAC images.
+The Models API and CLI commands are in Fulfillment. The WorkloadCluster
+observer is in `osac-operator`. Build and push both images from this checkout
+so the cluster runs the branch versions of both components:
 
 ```bash
 IMAGE_REPOSITORY="${QUAY_NAMESPACE}/fulfillment-service"
 IMAGE="${IMAGE_REPOSITORY}:${IMAGE_TAG}"
+OPERATOR_IMAGE_REPOSITORY="${QUAY_NAMESPACE}/osac-operator"
+OPERATOR_IMAGE="${OPERATOR_IMAGE_REPOSITORY}:${IMAGE_TAG}"
 
 "$CONTAINER_TOOL" build -t "$IMAGE" -f fulfillment-service/Containerfile .
 "$CONTAINER_TOOL" push "$IMAGE"
+"$CONTAINER_TOOL" build -t "$OPERATOR_IMAGE" -f osac-operator/Containerfile .
+"$CONTAINER_TOOL" push "$OPERATOR_IMAGE"
 ```
 
 Build the CLI from the same checkout and put it on your `PATH`:
@@ -188,14 +193,18 @@ kubectl --kubeconfig="$KUBECONFIG" -n "$NS" \
   | kubectl --kubeconfig="$KUBECONFIG" apply -f -
 ```
 
-Install OSAC with MaaS enabled, the catalog configured, and the Fulfillment
-image set to your Quay repository:
+Install OSAC with MaaS enabled, the catalog configured, and both images set
+to your Quay repository. The operator overrides ensure the branch-built
+operator is deployed instead of the default `ghcr.io/osac-project` image:
 
 ```bash
 EXTRA_HELM_ARGS="--set global.services.maas.enabled=true \
 --set-string service.images.service.repository=${IMAGE_REPOSITORY} \
 --set-string service.images.service.tag=${IMAGE_TAG} \
 --set-string service.images.service.pullPolicy=Always \
+--set-string operator.image.repository=${OPERATOR_IMAGE_REPOSITORY} \
+--set-string operator.image.tag=${IMAGE_TAG} \
+--set-string operator.image.pullPolicy=Always \
 --set-string service.aiGrid.git.url=${AI_GRID_GIT_URL} \
 --set-string service.aiGrid.git.branch=${AI_GRID_GIT_BRANCH} \
 --set-string service.aiGrid.git.token.secretName=ai-grid-git-token \
@@ -212,9 +221,9 @@ For a public catalog, omit the token Secret creation and remove the two
 
 ### Re-pull a rebuilt mutable image tag
 
-When you push a new image to the same tag, such as `latest`, the rendered
-Deployment image string does not change, so Helm may leave existing pods
-running the old image. After pushing and running `install-osac`, restart the
+When you push rebuilt images to the same tag, such as `latest`, the rendered
+Deployment image strings do not change, so Helm may leave existing pods
+running the old images. After pushing and running `install-osac`, restart the
 Fulfillment deployments to pull the updated image:
 
 ```bash
@@ -234,9 +243,8 @@ The `rollout status` command above is the readiness check. Wait for it to report
 error if the Deployment does not become ready within 180 seconds; inspect its
 pods and logs before continuing.
 
-Wait for the Fulfillment gRPC server to become ready before restarting
-`osac-operator`. If the operator remains unavailable after the gRPC server is
-ready, restart and wait for it:
+After the Fulfillment gRPC server is ready, restart `osac-operator` too so it
+pulls the rebuilt image, then wait for its rollout:
 
 ```bash
 kubectl --kubeconfig="$KUBECONFIG" -n "$NS" rollout restart deployment/osac-operator
@@ -311,7 +319,7 @@ export AI_GRID_HUB_API_SERVER=https://api.your-hub-domain.example.com:6443
 Confirm the source OSAC Hub exists:
 
 ```bash
-osac hub list
+osac get hubs
 ```
 
 To obtain an API server URL and login token for the ACM hub, open its OpenShift
