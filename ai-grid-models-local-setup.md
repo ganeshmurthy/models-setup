@@ -61,6 +61,11 @@ git fetch origin pull/2543/head
 git merge --no-edit FETCH_HEAD
 ```
 
+If either PR receives new commits before setup is complete, rerun that PR's
+fetch-and-merge pair from `local-ai-grid-models`. `git fetch` refreshes
+`FETCH_HEAD`; the merge applies the fetched commits to the integration branch.
+Fetching alone does not update the checked-out files.
+
 PR #2839 replaces the earlier PR #2274; do not merge #2274. PR #2839 adds the
 WorkloadCluster API used to register MaaS hubs and spokes. PR #2543 adds Models
 and Subscriptions. Both PRs must be present on this integration branch before
