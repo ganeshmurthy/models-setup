@@ -1,8 +1,9 @@
 # Local OSAC setup for AI Grid model management
 
-This guide builds a local OSAC instance with the PostgreSQL-backed AI Grid
-Models and Subscriptions changes, registers an ACM hub and its workload
-clusters, and exercises create, list, get, and delete through the `osac` CLI.
+This guide builds a local OSAC instance with the WorkloadCluster API from PR
+#2839 and the PostgreSQL-backed Models and Subscriptions changes from PR
+#2543. It registers an existing MaaS ACM hub and its spokes as WorkloadClusters,
+then exercises Models and Subscriptions through the `osac` CLI.
 
 The commands use a local Kind `dev-full` cluster. Replace the example names,
 repository URL, branch, and Quay namespace with values for your environment.
@@ -24,11 +25,11 @@ API. No automatic Git-to-PostgreSQL import is included in this workflow.
   private.
 - A Quay namespace where you can push the Fulfillment image. The container
   tool must already have registry push credentials configured.
-- Access to an ACM hub kubeconfig and permission to register the hub and
-  workload clusters in OSAC. The OSAC Fulfillment pod must be able to reach the
-  hub API.
-- The hub must already manage the workload clusters. Choose an existing
-  namespace on the hub for OSAC cluster orders.
+- Access to an existing OSAC Hub and an ACM hub kubeconfig. The OSAC Hub
+  operator must be able to reach the ACM hub API, and the OSAC login must be
+  authorized to create kubeconfig Secrets and WorkloadCluster registrations.
+- The MaaS hub must already manage the workload clusters, and the MaaS
+  namespace supplied to the WorkloadCluster registration must exist.
 
 Do not put kubeconfig contents or Git tokens in this guide or in shell
 commands. Keep kubeconfigs and token files outside the repository.
@@ -46,160 +47,26 @@ git pull --ff-only origin main
 git switch -c local-ai-grid-models
 ```
 
-Apply Yuval's implementation PR first:
+Apply the WorkloadCluster API PR first, followed by the Models and Subscriptions
+PR on the same branch:
 
 ```bash
-git fetch origin pull/2274/head
+git fetch origin pull/2839/head
 git merge --no-edit FETCH_HEAD
-```
 
-PR #2274 adds hub and workload-cluster registration. If it has already been
-merged into `main`, skip this merge and the conflict-resolution section below.
-These commands only change the local integration branch.
-
-### Resolve migration-number conflicts
-
-When merging PR #2274, its migration 152 collides with migrations already on
-`main`. In this integration branch, `main` uses migrations through 164, so
-renumber the WorkloadCluster migration and its test to 165:
-
-```bash
-git mv fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables.up.sql \
-  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables.up.sql
-git mv fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables_test.go \
-  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables_test.go
-(cd fulfillment-service && uv run dev.py update hashes)
-
-git add -A -- \
-  fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables.up.sql \
-  fulfillment-service/internal/database/migrations/152_create_workload_clusters_tables_test.go \
-  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables.up.sql \
-  fulfillment-service/internal/database/migrations/165_create_workload_clusters_tables_test.go
-git add fulfillment-service/internal/database/migrations.sha256
-git status --short
-```
-
-The WorkloadCluster migration test must be named with migration 165 and apply
-version 165 (`tool.Migrate(ctx, 165)`). If `main` has advanced beyond migration
-164, check the migration list and use the next unused number, updating the test
-filename and target version to match. The checksum is generated from the
-complete migration filename list; do not choose either side of its conflict.
-After resolving the migration conflict, finish the merge:
-
-```bash
-git commit --no-edit
-```
-
-After Yuval's PR is merged and any migration conflict is resolved, apply the
-Models API PR:
-
-```bash
 git fetch origin pull/2543/head
 git merge --no-edit FETCH_HEAD
 ```
 
-PR #2543 adds model management. If it has already been merged into `main`, skip
-this merge. The workflow below also requires the follow-up PostgreSQL-backed
-Models and Subscriptions implementation. If that implementation is in a
-separate PR, merge it into this local integration branch before building.
+PR #2839 replaces the earlier PR #2274; do not merge #2274. PR #2839 adds the
+WorkloadCluster API used to register MaaS hubs and spokes. PR #2543 adds Models
+and Subscriptions. Both PRs must be present on this integration branch before
+continuing.
 
-### Resolve Models and Subscriptions migration-number conflicts
-
-The Models and Subscriptions migrations may arrive as 165 and 166, colliding
-with the WorkloadCluster migration already numbered 165. After merging the
-PostgreSQL-backed implementation, use 166 for Models and 167 for Subscriptions
-in this integration branch, then regenerate the checksum:
-
-```bash
-git mv fulfillment-service/internal/database/migrations/165_create_models_tables.up.sql \
-  fulfillment-service/internal/database/migrations/166_create_models_tables.up.sql
-git mv fulfillment-service/internal/database/migrations/166_create_subscriptions_tables.up.sql \
-  fulfillment-service/internal/database/migrations/167_create_subscriptions_tables.up.sql
-
-(cd fulfillment-service && uv run dev.py update hashes)
-
-git add -A -- \
-  fulfillment-service/internal/database/migrations/165_create_models_tables.up.sql \
-  fulfillment-service/internal/database/migrations/166_create_models_tables.up.sql \
-  fulfillment-service/internal/database/migrations/166_create_subscriptions_tables.up.sql \
-  fulfillment-service/internal/database/migrations/167_create_subscriptions_tables.up.sql
-git add fulfillment-service/internal/database/migrations.sha256
-```
-
-### Resolve overlapping MaaS registrations if they conflict
-
-The WorkloadClusters, Models, and Subscriptions changes all add MaaS services.
-If Git reports conflicts, keep all three services in the disabled-service map
-and register all three in both the public and private REST gateway lists.
-
-In `fulfillment-service/internal/cmd/service/start/grpcserver/unknown_service_handler.go`,
-the `MaaS` list must contain all six prefixes:
-
-```go
-"MaaS": {
-    "/osac.public.v1.WorkloadClusters/",
-    "/osac.private.v1.WorkloadClusters/",
-    "/osac.public.v1.Models/",
-    "/osac.private.v1.Models/",
-    "/osac.public.v1.Subscriptions/",
-    "/osac.private.v1.Subscriptions/",
-},
-```
-
-In `fulfillment-service/internal/cmd/service/start/restgateway/start_rest_gateway_cmd.go`,
-keep all three handlers in the public and private API sections:
-
-```go
-publicv1.RegisterWorkloadClustersHandler,
-publicv1.RegisterModelsHandler,
-publicv1.RegisterSubscriptionsHandler,
-```
-
-```go
-privatev1.RegisterWorkloadClustersHandler,
-privatev1.RegisterModelsHandler,
-privatev1.RegisterSubscriptionsHandler,
-```
-
-The controller startup code also needs both the WorkloadCluster controller
-dependencies (`internal/services`) and the Models/Subscriptions dependencies
-(`internal/servers`). Keep both imports and all three reconciler setups.
-
-The `Event` payload field numbers overlap across these changes. Preserve the
-current assignments: quota payloads use 41–44, WorkloadCluster uses 45, event
-`reason` and `severity` use 46 and 47, and private Model and Subscription
-payloads use 48 and 49. Regenerate public protos and Go bindings from
-`proto/private/` by running `make generate` from `proto/`; do not edit
-generated files by hand.
-
-Keep exactly one `default is_cloud_provider_admin = false` rule in
-`fulfillment-service/internal/auth/policies/authz.rego`. Both changes use this
-policy helper; duplicate defaults prevent Fulfillment's gRPC server from
-starting. Add `Model`, `Subscription`, and `WorkloadCluster` to
-`kindsThatUseNothing` in `proto/quota/quota.go`: these resources have no quota
-annotations, and the quota registry requires every resource kind to be priced
-or explicitly listed as using no quota.
-
-Stage the resolved files and finish the merge:
-
-```bash
-git add -- \
-  fulfillment-service/internal/cmd/service/start/controller/start_controller_cmd.go \
-  fulfillment-service/internal/cmd/service/start/grpcserver/unknown_service_handler.go \
-  fulfillment-service/internal/cmd/service/start/restgateway/start_rest_gateway_cmd.go \
-  fulfillment-service/internal/auth/policies/authz.rego \
-  proto/quota/quota.go \
-  proto/private/osac/private/v1/event_type.proto \
-  proto/public/osac/public/v1/event_type.proto \
-  proto/gen/osac/private/v1/event_type.pb.go \
-  proto/gen/osac/private/v1/event_type_protoopaque.pb.go \
-  proto/gen/osac/public/v1/event_type.pb.go \
-  proto/gen/osac/public/v1/event_type_protoopaque.pb.go
-git status --short
-git commit --no-edit
-```
-
-Keep the changes from all three APIs; none replaces another.
+After both PRs are present, update the Models and Subscriptions code as needed
+to consume the WorkloadClusters API instead of making direct ACM calls. Keep
+that follow-up on this same integration branch and complete it before building
+the Fulfillment image. Merging the PRs does not wire the APIs together by itself.
 
 ## 2. Set local values
 
@@ -404,28 +271,37 @@ osac login --private --insecure \
   https://fulfillment-internal-api.osac.localhost:8443
 ```
 
-## 8. Register the ACM hub and workload clusters
+## 8. Register the MaaS hub and workload clusters
 
-Set these values to match the ACM hub and managed clusters available to you:
+Set these values for an existing OSAC Hub and the MaaS ACM hub that it will
+observe. `OSAC_SOURCE_HUB_NAME` is the OSAC Hub where the registration is
+projected. `AI_GRID_HUB_NAME` is the name of the WorkloadCluster registration
+for the MaaS Hub; these are distinct resources.
 
 ```bash
+export OSAC_SOURCE_HUB_NAME=hub
 export AI_GRID_HUB_NAME=ai-grid-hub
+export AI_GRID_HUB_NAMESPACE=ai-grid
+export AI_GRID_HUB_SECRET_NAME=ai-grid-hub-kubeconfig
 export AI_GRID_HUB_KUBECONFIG="$HOME/.kube/aigrid/acm-hub.kubeconfig"
-export AI_GRID_HUB_ORDERS_NAMESPACE=ai-grid-orders
 export AI_GRID_HUB_API_SERVER=https://api.your-hub-domain.example.com:6443
 ```
 
-To obtain the API server URL and a login token, open the hub OpenShift
+Confirm the source OSAC Hub exists:
+
+```bash
+osac hub list
+```
+
+To obtain an API server URL and login token for the ACM hub, open its OpenShift
 console, open the user menu, choose **Copy login command**, select the identity
-provider, and choose **Display token**. Set
-`AI_GRID_HUB_API_SERVER` to the server shown in the copied command. For
-example, a login command for Chris's hub has this form; the token is only a
-placeholder:
+provider and choose **Display token**. Set `AI_GRID_HUB_API_SERVER` to the
+server shown in the copied command. The token below is only a placeholder:
 
 ```bash
 oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" login \
   --token=sha256~xxxxxxxxx \
-  --server=https://api.ocp.srkr9.sandbox5383.opentlc.com:6443
+  --server="$AI_GRID_HUB_API_SERVER"
 ```
 
 Use your own hub URL and token. Do not paste a real token into this guide or
@@ -442,40 +318,72 @@ oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" login \
 unset AI_GRID_HUB_TOKEN
 ```
 
-Before registering the hub, verify that the kubeconfig authenticates and can
-read the ACM ManagedClusters:
+Verify the kubeconfig can authenticate to ACM and list ManagedClusters before
+storing it in OSAC:
 
 ```bash
 oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" whoami
 oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" get managedclusters
 ```
 
-Both commands must succeed. `whoami --show-server` is not an authentication
-check; it only prints the API server URL. If either command returns
-`Unauthorized`, refresh the kubeconfig and repeat these checks before creating
-the OSAC Hub. OSAC stores a copy of the kubeconfig when the Hub is created, so
-refreshing the local file later does not update the credentials already stored
-in OSAC.
-
-The orders namespace must already exist on the hub. Register the hub as the
-AI Grid hub. Only one registered hub should have the `ai-grid=true` label;
-model management requires exactly one AI Grid hub:
+Create an OSAC kubeconfig Secret. The WorkloadCluster registration references
+this Secret by name; the operator uses it to observe the ACM hub:
 
 ```bash
-osac create hub \
-  --name "$AI_GRID_HUB_NAME" \
-  --kubeconfig "$AI_GRID_HUB_KUBECONFIG" \
-  --namespace "$AI_GRID_HUB_ORDERS_NAMESPACE" \
-  --label ai-grid=true
-
-osac hub list
+osac create secret --name "$AI_GRID_HUB_SECRET_NAME" \
+  --type=kubeconfig \
+  --from-file="kubeconfig=$AI_GRID_HUB_KUBECONFIG"
 ```
+
+Register the existing ACM hub as a MaaS Hub WorkloadCluster:
+
+```bash
+osac create workloadcluster \
+  --name "$AI_GRID_HUB_NAME" \
+  --source-hub "$OSAC_SOURCE_HUB_NAME" \
+  --types maas-hub \
+  --secret "$AI_GRID_HUB_SECRET_NAME" \
+  --namespace "$AI_GRID_HUB_NAMESPACE"
+
+osac get workloadclusters
+```
+
+For each ManagedCluster to register manually as a spoke, set its OSAC
+registration name and ACM ManagedCluster name. `--maas-hub` refers to the MaaS
+Hub WorkloadCluster registration created above; `--source-hub` still refers to
+the OSAC Hub:
+
+```bash
+export MANAGED_CLUSTER_NAME=inference-cluster
+export OSAC_WORKLOAD_CLUSTER_NAME=inference-cluster
+
+osac create workloadcluster \
+  --name "$OSAC_WORKLOAD_CLUSTER_NAME" \
+  --source-hub "$OSAC_SOURCE_HUB_NAME" \
+  --types maas-spoke \
+  --maas-hub "$AI_GRID_HUB_NAME" \
+  --role inference \
+  --managed-cluster-name "$MANAGED_CLUSTER_NAME" \
+  --managed-cluster-label ai-grid/enabled=true
+
+osac get workloadclusters
+```
+
+The MaaS Hub observer can also discover ManagedClusters. WorkloadCluster
+registration and observation are asynchronous. Check `osac get workloadclusters`
+for the registration conditions before testing Model placement. Choose the
+role value `ingress`, `inference`, or `combined` to match the spoke.
+
+Until the follow-up integration change in Step 1 is complete, Model placement
+may still use the existing direct ACM checks. After that change, Models should
+use the WorkloadClusters API for registration and availability; any AI Grid
+eligibility data not exposed by that API will need a separate implementation.
 
 ### Refresh the Hub kubeconfig when its token expires
 
-The Hub record stores a copy of the kubeconfig from when the Hub was created.
-When its token expires, obtain a fresh login token from the Hub OpenShift
-console and update the local kubeconfig:
+The MaaS Hub WorkloadCluster references the kubeconfig Secret. When the token
+expires, obtain a refreshed token from the ACM hub's OpenShift console, update
+and verify the local kubeconfig, then update the Secret:
 
 ```bash
 read -r -s -p "Refreshed Hub OpenShift token: " AI_GRID_HUB_TOKEN
@@ -489,59 +397,25 @@ oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" whoami
 oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" get managedclusters
 ```
 
-Proceed when both checks succeed. Encode the refreshed kubeconfig as one line:
+Proceed when both checks succeed. Edit the Secret and replace its
+`data.kubeconfig` value with the base64-encoded updated kubeconfig:
 
 ```bash
 base64 < "$AI_GRID_HUB_KUBECONFIG" | tr -d '\n'
+EDITOR=emacs osac edit secret "$AI_GRID_HUB_SECRET_NAME"
 ```
 
-Copy the output, then edit the Hub record and replace `spec.kubeconfig` with
-that encoded value:
+Paste the encoded kubeconfig into `data.kubeconfig`, then save and close the
+editor. Treat the encoded kubeconfig as credential data; base64 is encoding,
+not encryption. The WorkloadCluster continues referencing the same Secret.
+
+Run `osac get model-placement-clusters` and `osac get models` to inspect the
+current Models API results:
 
 ```bash
-EDITOR=emacs osac edit hub "$AI_GRID_HUB_NAME"
-```
-
-Save and close the editor to submit the update. Treat the encoded kubeconfig as
-credential data; do not save it in shell history or commit it.
-
-For each workload cluster, check the existing AI Grid labels on its ACM
-`ManagedCluster` before changing them:
-
-```bash
-oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" get managedcluster "$MANAGED_CLUSTER_NAME" --show-labels
-```
-
-Run the labeling command below only if `ai-grid/enabled=true` or the intended
-`ai-grid/role` is missing or incorrect. Preserve `combined` for a cluster that
-provides both inference and ingress. Then register the cluster with OSAC. Use
-the role label appropriate for the cluster; this example registers an inference
-cluster:
-
-```bash
-export MANAGED_CLUSTER_NAME=inference-cluster
-export OSAC_WORKLOAD_CLUSTER_NAME=inference-cluster
-
-oc --kubeconfig="$AI_GRID_HUB_KUBECONFIG" \
-  label managedcluster "$MANAGED_CLUSTER_NAME" \
-  ai-grid/enabled=true ai-grid/role=inference --overwrite
-
-osac workload-cluster create \
-  --name "$OSAC_WORKLOAD_CLUSTER_NAME" \
-  --source-hub "$AI_GRID_HUB_NAME" \
-  --managed-cluster-name "$MANAGED_CLUSTER_NAME" \
-  --supported-workloads maas
-
-osac workload-cluster list
 osac get model-placement-clusters
 osac get models
 ```
-
-Repeat the registration commands for each workload cluster. A cluster appears
-in `placement-clusters` when it is available and its ACM labels match the AI
-Grid inference placement rules. On a fresh installation, `osac get models` is
-empty until Models are created through the API or imported into PostgreSQL;
-models already present only in Git are not listed.
 
 ## 9. Create and delete a model through the CLI
 
