@@ -147,6 +147,19 @@ make -C osac-installer uninstall \
   KIND_CLUSTER_NAME="$KIND_CLUSTER_NAME"
 ```
 
+On Linux, the `dev-full` Kind setup requires at least 256 inotify instances.
+Check the current value before installing infrastructure:
+
+```bash
+sysctl fs.inotify.max_user_instances
+```
+
+If it is below 256, set it to 512 for the current session:
+
+```bash
+sudo sysctl fs.inotify.max_user_instances=512
+```
+
 Install the local infrastructure:
 
 ```bash
